@@ -5,7 +5,7 @@
 #include <WiFiClientSecure.h>
 
 const char* SERVER  = "https://YOUR-APP.onrender.com";
-const char* API_KEY = "CHOOSE-A-LONG-RANDOM-STRING";   // same value as API_KEY on the server
+const char* API_KEY = "3f9a1c7e5b2d4e8f9a0b1c2d3e4f5a6b";   // same value as API_KEY on the server
 ```
 
 ## 2. Replace sendToServer() with this version
