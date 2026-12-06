@@ -1,1 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fall Monitor</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #eef1f4;
+    --ink: #1b2430;
+    --muted: #5b6672;
+    --line: #cbd3db;
+    --ok: #2f6f5e;
+    --alarm: #7a1f3d;
+    --alarm-bg: #f6e6ec;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-padding-top: 1rem; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 18px;
+    line-height: 1.5;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 1.5rem 1.25rem 3rem; }
+
+  .device { display: flex; align-items: center; gap: .5rem; color: var(--muted); font-size: 1rem; }
+  .dot { width: .7rem; height: .7rem; border-radius: 50%; background: var(--muted); }
+  .device.online .dot { background: var(--ok); }
+
+  .status { margin: 1.25rem 0 2rem; padding: 1.5rem 1.25rem; border-left: 8px solid var(--ok); background: #fff; }
+  .status h1 { margin: 0; font-size: clamp(1.9rem, 6vw, 2.75rem); line-height: 1.15; }
+  .status p { margin: .5rem 0 0; color: var(--muted); }
+  .status.alarm { border-left-color: var(--alarm); background: var(--alarm-bg); }
+  .status.alarm h1 { color: var(--alarm); }
+  .status.alarm p { color: var(--ink); }
+
+  .counts { display: flex; gap: 3rem; flex-wrap: wrap; margin-bottom: 2rem; }
+  .count b { display: block; font-size: 3rem; line-height: 1; font-variant-numeric: tabular-nums; }
+  .count span { color: var(--muted); }
+
+  .reading { margin-bottom: 2.25rem; }
+  .reading .row { display: flex; justify-content: space-between; margin-bottom: .4rem; }
+  .bar { height: .6rem; background: var(--line); }
+  .bar i { display: block; height: 100%; width: 0; background: var(--ink); transition: width .25s; }
+  .marks { display: flex; justify-content: space-between; color: var(--muted); font-size: .9rem; margin-top: .3rem; }
+
+  .actions { display: flex; gap: .75rem; flex-wrap: wrap; margin-bottom: 2.25rem; }
+  button { font: inherit; padding: .7rem 1.25rem; border: 2px solid var(--ink); background: transparent; color: var(--ink); cursor: pointer; }
+  button:hover { background: #fff; }
+  button:focus-visible { outline: 3px solid var(--alarm); outline-offset: 2px; }
+  #ack { background: var(--alarm); border-color: var(--alarm); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  h2 { font-size: 1.25rem; margin: 0 0 .5rem; }
+  ul { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+  li { display: flex; justify-content: space-between; gap: 1rem; padding: .75rem 0; border-bottom: 1px solid var(--line); }
+  li.fall strong { color: var(--alarm); }
+  li time { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .empty { color: var(--muted); padding: .75rem 0; }
+
+  @media (prefers-reduced-motion: reduce) { .bar i { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="device" id="device"><span class="dot"></span><span id="deviceText">Checking device…</span></div>
+
+  <section class="status" id="status" aria-live="polite">
+    <h1 id="statusTitle">Loading…</h1>
+    <p id="statusSub"></p>
+  </section>
+
+  <section class="counts">
+    <div class="count"><b id="falls">0</b><span>Total falls</span></div>
+    <div class="count"><b id="emails">0</b><span>Emails sent · <span id="emailStatus">ready</span></span></div>
+  </section>
+
+  <section class="reading">
+    <div class="row"><span>Current acceleration</span><strong id="g">1.00 g</strong></div>
+    <div class="bar"><i id="gbar"></i></div>
+    <div class="marks"><span>0 g</span><span>Impact limit 2.5 g</span><span>4 g</span></div>
+  </section>
+
+  <section class="actions">
+    <button id="ack" type="button" hidden>Acknowledge alarm</button>
+    <button id="test" type="button">Send test email</button>
+  </section>
+
+  <section>
+    <h2>Recent events</h2>
+    <ul id="events"></ul>
+    <div class="empty" id="empty">Nothing yet. Events appear here when the device reports a fall.</div>
+  </section>
+</main>
+
+<script>
+  // Leave empty when the backend serves this page.
+  // On GitHub Pages, set it to your backend, e.g. "https://fall-backend.onrender.com"
+  const API_BASE = "https://fall-monitor.onrender.com/";
+
+  const $ = (id) => document.getElementById(id);
+  const fmt = (t) => new Date(t).toLocaleString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", day: "numeric", month: "short" });
+
+  function render(s) {
+    $("falls").textContent = s.totalFalls;
+    $("emails").textContent = s.emailsSent;
+    $("emailStatus").textContent = s.emailStatus.toLowerCase();
+    $("ack").hidden = !s.alarmActive;
+    $("g").textContent = s.currentG.toFixed(2) + " g";
+    $("gbar").style.width = Math.min(100, (s.currentG / 4) * 100) + "%";
+
+    $("device").classList.toggle("online", s.deviceOnline);
+    $("deviceText").textContent = s.deviceOnline ? "Device online" : "Device offline. Check power and Wi‑Fi.";
+
+    const box = $("status");
+    const lastFall = s.events.find((e) => e.type === "fall");
+    box.classList.toggle("alarm", s.alarmActive);
+    if (s.alarmActive) {
+      $("statusTitle").textContent = "Fall detected";
+      $("statusSub").textContent = "Alarm is sounding on the device until someone presses its button.";
+    } else {
+      $("statusTitle").textContent = "No fall detected";
+      $("statusSub").textContent = lastFall ? "Last fall: " + fmt(lastFall.time) : "No falls recorded in this session.";
+    }
+
+    const list = $("events");
+    list.replaceChildren();
+    $("empty").hidden = s.events.length > 0;
+    s.events.forEach((e) => {
+      const li = document.createElement("li");
+      li.className = e.type;
+      const a = document.createElement("strong");
+      a.textContent = e.type === "fall" ? "Fall, " + e.g.toFixed(2) + " g impact" : "Alarm stopped";
+      const t = document.createElement("time");
+      t.textContent = fmt(e.time);
+      li.append(a, t);
+      list.append(li);
+    });
+  }
+
+  async function poll() {
+    try {
+      const r = await fetch(API_BASE + "/api/state", { cache: "no-store" });
+      if (!r.ok) throw new Error(r.status);
+      render(await r.json());
+    } catch (err) {
+      $("device").classList.remove("online");
+      $("deviceText").textContent = "Can’t reach the server. Retrying…";
+    }
+  }
+  $("ack").onclick = async () => {
+    await fetch(API_BASE + "/api/acknowledge", { method: "POST" });
+    poll();
+  };
+  $("test").onclick = async () => {
+    const b = $("test");
+    b.disabled = true;
+    try { await fetch(API_BASE + "/api/test-email", { method: "POST" }); } catch (e) {}
+    setTimeout(() => { b.disabled = false; }, 30000);
+    poll();
+  };
+
+  poll();
+  setInterval(poll, 1000);
+</script>
+</body>
+</html>
 
