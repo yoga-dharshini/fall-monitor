@@ -1,5 +1,12 @@
 package com.yoga.fall;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.List;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -110,45 +117,157 @@ class FallStore {
  * Rules copied from the Swing app: one email at a time, 30 s cooldown after a
  * successful alert, and every successful email (including tests) is counted.
  */
+
+
 @Component
 class AlertMailer {
-    private static final Logger log = LoggerFactory.getLogger(AlertMailer.class);
+    private static final Logger log =
+            LoggerFactory.getLogger(AlertMailer.class);
+
     private static final long COOLDOWN_MS = 30_000;
+
     private static final DateTimeFormatter TIME =
             DateTimeFormatter.ofPattern("dd-MM-yyyy HH:mm:ss");
 
     private final FallStore store;
     private final String to;
-    private final String user;
-    private final JavaMailSenderImpl sender;
+    private final String apiKey;
+    private final String from;
+
+    private final HttpClient client = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(15))
+            .build();
+
+    private final ObjectMapper mapper = new ObjectMapper();
+
     private final AtomicBoolean busy = new AtomicBoolean(false);
+
     private volatile long lastAlert = 0;
     private volatile long lastTest = 0;
 
-    AlertMailer(FallStore store, @Value("${alert.to:}") String to) {
+    AlertMailer(
+            FallStore store,
+            @Value("${alert.to:}") String to,
+            @Value("${resend.api-key:}") String apiKey,
+            @Value("${resend.from:}") String from) {
+
         this.store = store;
         this.to = to;
-        this.user = System.getenv("DASHBOARD_GMAIL");
-        String pass = System.getenv("DASHBOARD_APP_PASSWORD");
+        this.apiKey = apiKey;
+        this.from = from;
 
-        if (user == null || user.isBlank() || pass == null || pass.isBlank() || to.isBlank()) {
-            this.sender = null;
-            log.warn("Email disabled: set DASHBOARD_GMAIL, DASHBOARD_APP_PASSWORD and ALERT_TO");
+        if (to.isBlank() || apiKey.isBlank() || from.isBlank()) {
+            log.warn("Resend email disabled: check RESEND_API_KEY, RESEND_FROM and ALERT_TO");
         } else {
-            JavaMailSenderImpl s = new JavaMailSenderImpl();
-            s.setHost("smtp.gmail.com");
-            s.setPort(587);
-            s.setUsername(user);
-            s.setPassword(pass);
-            Properties p = s.getJavaMailProperties();
-            p.put("mail.smtp.auth", "true");
-            p.put("mail.smtp.starttls.enable", "true");
-            p.put("mail.smtp.connectiontimeout", "10000");
-            p.put("mail.smtp.timeout", "10000");
-            p.put("mail.smtp.writetimeout", "10000");
-            this.sender = s;
+            log.info("Resend email service configured");
         }
     }
+
+    void sendFallAlert(double g) {
+        if (System.currentTimeMillis() - lastAlert < COOLDOWN_MS) {
+            log.info("Alert email skipped: cooldown");
+            return;
+        }
+
+        String time = ZonedDateTime.now(ZoneId.of("Asia/Kolkata"))
+                .format(TIME);
+
+        String body = "EMERGENCY ALERT!\n\n"
+                + "A fall has been detected by the MPU6050 sensor.\n\n"
+                + "FALL DETAILS\n----------------------------\n"
+                + "Status: FALL DETECTED\n"
+                + "Acceleration: " + String.format("%.2f", g) + " g\n"
+                + "Detection Time: " + time + "\n"
+                + "Device: ESP32 + MPU6050\n"
+                + "System: FallGuard Dashboard\n"
+                + "----------------------------\n\n"
+                + "Please check the person's condition immediately.\n\n"
+                + "This is an automatic emergency alert.";
+
+        send("EMERGENCY ALERT - FALL DETECTED!", body, true);
+    }
+
+    boolean sendTest() {
+        if (System.currentTimeMillis() - lastTest < COOLDOWN_MS) {
+            return false;
+        }
+
+        lastTest = System.currentTimeMillis();
+
+        return send(
+                "Fall Detector Test Email",
+                "This is a test email from your MPU6050 Fall Detection System.\n\n"
+                        + "Resend email notification is working.",
+                false
+        );
+    }
+
+    private boolean send(String subject, String body, boolean emergency) {
+        if (to.isBlank() || apiKey.isBlank() || from.isBlank()) {
+            store.emailStatus("NOT CONFIGURED");
+            return false;
+        }
+
+        if (!busy.compareAndSet(false, true)) {
+            log.info("Email skipped: another email is sending");
+            return false;
+        }
+
+        store.emailStatus("SENDING");
+
+        CompletableFuture.runAsync(() -> {
+            try {
+                Map<String, Object> payload = new LinkedHashMap<>();
+                payload.put("from", from);
+                payload.put("to", List.of(to));
+                payload.put("subject", subject);
+                payload.put("text", body);
+
+                String json = mapper.writeValueAsString(payload);
+
+                HttpRequest request = HttpRequest.newBuilder()
+                        .uri(URI.create("https://api.resend.com/emails"))
+                        .timeout(Duration.ofSeconds(30))
+                        .header("Authorization", "Bearer " + apiKey)
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(json))
+                        .build();
+
+                HttpResponse<String> response = client.send(
+                        request,
+                        HttpResponse.BodyHandlers.ofString()
+                );
+
+                if (response.statusCode() >= 200
+                        && response.statusCode() < 300) {
+
+                    store.emailSent();
+
+                    if (emergency) {
+                        lastAlert = System.currentTimeMillis();
+                    }
+
+                    log.info("Resend email sent successfully");
+
+                } else {
+                    log.error("Resend API failed: HTTP {} - {}",
+                            response.statusCode(), response.body());
+
+                    store.emailStatus("FAILED");
+                }
+
+            } catch (Exception ex) {
+                log.error("Resend email failed", ex);
+                store.emailStatus("FAILED");
+
+            } finally {
+                busy.set(false);
+            }
+        });
+
+        return true;
+    }
+}
 
     void sendFallAlert(double g) {
         if (System.currentTimeMillis() - lastAlert < COOLDOWN_MS) {
