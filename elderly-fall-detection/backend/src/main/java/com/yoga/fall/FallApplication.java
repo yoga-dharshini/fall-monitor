@@ -269,66 +269,6 @@ class AlertMailer {
     }
 }
 
-    void sendFallAlert(double g) {
-        if (System.currentTimeMillis() - lastAlert < COOLDOWN_MS) {
-            log.info("Alert email skipped: cooldown");
-            return;
-        }
-        String time = ZonedDateTime.now(ZoneId.of("Asia/Kolkata")).format(TIME);
-        String body = "EMERGENCY ALERT!\n\n"
-                + "A fall has been detected by the MPU6050 sensor.\n\n"
-                + "FALL DETAILS\n----------------------------\n"
-                + "Status: FALL DETECTED\n"
-                + "Acceleration: " + String.format("%.2f", g) + " g\n"
-                + "Detection Time: " + time + "\n"
-                + "Device: ESP32 + MPU6050\n"
-                + "System: FallGuard Dashboard\n"
-                + "----------------------------\n\n"
-                + "Please check the person's condition immediately.\n\n"
-                + "This is an automatic emergency alert.";
-        send("EMERGENCY ALERT - FALL DETECTED!", body, true);
-    }
-
-    /** Returns false if skipped (cooldown, busy or not configured). */
-    boolean sendTest() {
-        if (System.currentTimeMillis() - lastTest < COOLDOWN_MS) return false;
-        lastTest = System.currentTimeMillis();
-        return send("Fall Detector Test Email",
-                "This is a test email from your MPU6050 Fall Detection System.\n\n"
-                        + "Gmail email notification is working.", false);
-    }
-
-    private boolean send(String subject, String body, boolean emergency) {
-        if (sender == null) {
-            store.emailStatus("NOT CONFIGURED");
-            return false;
-        }
-        if (!busy.compareAndSet(false, true)) {
-            log.info("Email skipped: another email is sending");
-            return false;
-        }
-        store.emailStatus("SENDING");
-        CompletableFuture.runAsync(() -> {
-            try {
-                SimpleMailMessage msg = new SimpleMailMessage();
-                msg.setFrom(user);
-                msg.setTo(to);
-                msg.setSubject(subject);
-                msg.setText(body);
-                sender.send(msg);
-                store.emailSent();
-                if (emergency) lastAlert = System.currentTimeMillis();   // cooldown starts after success
-            } catch (Exception ex) {
-                log.error("Email failed: {}", ex.getMessage());
-                store.emailStatus("FAILED");
-            } finally {
-                busy.set(false);
-            }
-        });
-        return true;
-    }
-}
-
 /** Same GET routes the ESP32 already calls, plus the dashboard API. */
 @RestController
 @CrossOrigin(origins = "${cors.origin:*}")
